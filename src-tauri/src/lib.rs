@@ -8,6 +8,7 @@ mod extraction;
 mod ipc;
 pub mod models;
 mod process;
+pub mod scrobbling;
 
 use tauri::{Emitter, Manager};
 use crate::config::ConfigManager;
@@ -16,13 +17,18 @@ use db::SearchCache;
 use downloads::DownloadManager;
 use extraction::Extractor;
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+#[cfg(mobile)]
+#[tauri::mobile_entry_point]
+fn run_mobile() {
+    run(None);
+}
+
+pub fn run(listenbrainz_token: Option<String>) {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
-        .setup(|app| {
+        .setup(move |app| {
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -30,11 +36,14 @@ pub fn run() {
 
             app.manage(SearchCache::new(&data_dir).expect("failed to init database"));
 
-            app.manage(AudioHandle::new(app.handle().clone()));
+            let config_mgr = ConfigManager::new(&data_dir);
+            app.manage(AudioHandle::new(
+                app.handle().clone(),
+                scrobbling::Scrobbler::new(config_mgr.get().scrobbling, listenbrainz_token),
+            ));
             app.manage(Extractor::new(&data_dir));
             app.manage(DownloadManager::new(&data_dir));
 
-            let config_mgr = ConfigManager::new(&data_dir);
             let drpc = discord::DiscordPresence::new();
             drpc.set_enabled(config_mgr.get().discord_rpc_enabled);
             app.manage(config_mgr);

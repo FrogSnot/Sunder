@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
+use crate::scrobbling::ScrobbleConfig;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -17,6 +19,12 @@ pub struct AppConfig {
     pub saved_queue_index: i64,
     pub repeat_mode: String,
     pub playback_speed: f64,
+    #[serde(deserialize_with = "read_scrobbling")]
+    pub scrobbling: ScrobbleConfig,
+}
+
+fn read_scrobbling<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ScrobbleConfig, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).unwrap_or_default())
 }
 
 impl Default for AppConfig {
@@ -31,6 +39,7 @@ impl Default for AppConfig {
             saved_queue_index: -1,
             repeat_mode: "off".into(),
             playback_speed: 1.0,
+            scrobbling: ScrobbleConfig::default(),
         }
     }
 }
@@ -65,6 +74,7 @@ impl ConfigPatch {
             saved_queue_index: self.saved_queue_index.unwrap_or(config.saved_queue_index),
             repeat_mode: self.repeat_mode.unwrap_or(config.repeat_mode),
             playback_speed: self.playback_speed.unwrap_or(config.playback_speed),
+            scrobbling: config.scrobbling,
         }
     }
 }
@@ -285,6 +295,7 @@ mod tests {
         fs::write(dir.0.join("config.json"), r#"{"volume":0.3}"#).unwrap();
         let config = ConfigManager::new(&dir.0).get();
         assert_eq!(config.volume, 0.3);
+        assert!(!config.scrobbling.enabled);
         assert_eq!(config.eq_gains, [0.0; 10]);
         assert!(config.notifications_enabled);
         assert!(!config.discord_rpc_enabled);
@@ -297,6 +308,8 @@ mod tests {
     #[test]
     fn patches_preserve_unrelated_settings() {
         let dir = TestDir::new();
+        let settings = r#"{"scrobbling":{"enabled":true,"listenbrainz_enabled":true}}"#;
+        fs::write(dir.0.join("config.json"), settings).unwrap();
         let manager = ConfigManager::new(&dir.0);
         for json in [
             r#"{"volume":0.4,"eq_enabled":true,"playback_speed":1.5}"#,
@@ -310,6 +323,7 @@ mod tests {
         }
         let config = ConfigManager::new(&dir.0).get();
         assert_eq!(config.volume, 0.7);
+        assert!(config.scrobbling.enabled && config.scrobbling.listenbrainz_enabled);
         assert!(config.eq_enabled);
         assert!(!config.notifications_enabled);
         assert!(config.discord_rpc_enabled);
