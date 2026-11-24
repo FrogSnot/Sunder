@@ -33,11 +33,10 @@ impl Default for ScrobbleConfig {
 
 impl ScrobbleConfig {
     fn threshold_ms(self, duration: u64) -> u64 {
-        (duration
-            .saturating_mul(u64::from(self.threshold_percent))
-            .div_ceil(100))
-        .min(u64::from(self.threshold_seconds) * 1000)
-        .max(duration.div_ceil(2).min(240_000))
+        let percentage = duration.saturating_mul(self.threshold_percent.into());
+        percentage
+            .div_ceil(100)
+            .min(u64::from(self.threshold_seconds) * 1000)
     }
 }
 
@@ -63,7 +62,8 @@ impl Scrobbler {
     }
 
     pub(crate) fn session(&self, duration: u64, title: String, artist: String) -> Option<Session> {
-        if duration < u64::from(self.config.minimum_track_duration_seconds) * 1000
+        if duration == u64::MAX
+            || duration < u64::from(self.config.minimum_track_duration_seconds) * 1000
             || [&title, &artist]
                 .iter()
                 .any(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("unknown"))
@@ -72,8 +72,16 @@ impl Scrobbler {
         }
         Some(Session {
             meter: Arc::default(),
-            metadata: Some((title, artist)),
-            threshold_ns: self.config.threshold_ms(duration) * 1_000_000,
+            listen: Some(Listen {
+                started_at: 0,
+                title,
+                artist,
+            }),
+            threshold_ns: self
+                .config
+                .threshold_ms(duration)
+                .max(listenbrainz::minimum_ms(duration))
+                * 1_000_000,
         })
     }
 
@@ -92,29 +100,21 @@ struct Listen {
 
 pub(crate) struct Session {
     pub(crate) meter: Arc<Meter>,
-    metadata: Option<(String, String)>,
+    listen: Option<Listen>,
     threshold_ns: u64,
 }
 
 impl Session {
     fn take_listen(&mut self) -> Option<Listen> {
+        let media = self.meter.media_ns.load(Relaxed);
+        let real = self.meter.real_ns.load(Relaxed);
         let started_at = self.meter.started_at.load(Relaxed);
-        if started_at < 1_033_430_400
-            || self
-                .meter
-                .media_ns
-                .load(Relaxed)
-                .min(self.meter.real_ns.load(Relaxed))
-                < self.threshold_ns
-        {
+        if started_at == 0 || media.min(real) < self.threshold_ns {
             return None;
         }
-        let (title, artist) = self.metadata.take()?;
-        Some(Listen {
-            started_at,
-            title,
-            artist,
-        })
+        let mut listen = self.listen.take()?;
+        listen.started_at = started_at;
+        Some(listen)
     }
 }
 
@@ -146,24 +146,21 @@ impl SampleMeter {
     }
 
     pub(crate) fn flush(&mut self) {
-        if self.pending.0 == 0.0 {
+        if self.pending.0.max(self.pending.1) < 0.5 {
             return;
         }
-        self.meter
-            .media_ns
-            .fetch_add(self.pending.0.round() as u64, Relaxed);
-        self.meter
-            .real_ns
-            .fetch_add(self.pending.1.round() as u64, Relaxed);
-        self.pending = (0.0, 0.0);
+        let media = self.pending.0.round().max(0.0);
+        let real = self.pending.1.round().max(0.0);
+        self.meter.media_ns.fetch_add(media as u64, Relaxed);
+        self.meter.real_ns.fetch_add(real as u64, Relaxed);
+        // Carry fractional nanoseconds into the next batch.
+        self.pending = (self.pending.0 - media, self.pending.1 - real);
     }
     pub(crate) fn count(&mut self, rate: SampleRate, channels: ChannelCount) {
-        if self.meter.started_at.load(Relaxed) == 0 {
+        let started_at = &self.meter.started_at;
+        if started_at.load(Relaxed) == 0 {
             let time = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
-            let _ = self
-                .meter
-                .started_at
-                .compare_exchange(0, time, Relaxed, Relaxed);
+            let _ = started_at.compare_exchange(0, time, Relaxed, Relaxed);
         }
         let media = 1e9 / (f64::from(rate.get()) * f64::from(channels.get()));
         let speed = f32::from_bits(self.meter.speed.load(Relaxed));
@@ -225,7 +222,7 @@ mod tests {
         assert_eq!(meter.real_ns.load(Relaxed), 10_000_000_000);
         assert!(session.take_listen().is_none());
         meter.set_speed(1.0);
-        metered(ChannelCount::MIN, 8, 40, meter.clone()).for_each(drop);
+        metered(ChannelCount::MIN, 48_000, 240_000, meter.clone()).for_each(drop);
         let accepted = session.take_listen().unwrap();
         assert_eq!(accepted.title, "Title");
         assert!(session.take_listen().is_none());

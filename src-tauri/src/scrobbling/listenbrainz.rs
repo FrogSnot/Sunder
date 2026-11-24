@@ -6,10 +6,14 @@ use tokio::{sync::mpsc, time::Instant};
 
 const ROOT: &str = "https://api.listenbrainz.org/1";
 
+pub(super) fn minimum_ms(duration: u64) -> u64 {
+    duration.div_ceil(2).min(240_000)
+}
+
 pub(super) fn start(token: &str) -> Option<mpsc::Sender<Listen>> {
     let mut auth = authorization(token)?;
     auth.set_sensitive(true);
-    let (sender, mut receiver) = mpsc::channel(16);
+    let (sender, mut receiver) = mpsc::channel::<Listen>(16);
     tauri::async_runtime::spawn(async move {
         let Ok(client) = Client::builder()
             .user_agent(concat!(
@@ -27,14 +31,12 @@ pub(super) fn start(token: &str) -> Option<mpsc::Sender<Listen>> {
         let mut next = Instant::now();
         let mut validated = false;
         while let Some(listen) = receiver.recv().await {
+            if listen.started_at < 1_033_430_400 {
+                continue;
+            }
             if !validated {
-                let Ok(response) = send(
-                    client.get(format!("{ROOT}/validate-token")),
-                    &auth,
-                    &mut next,
-                )
-                .await
-                else {
+                let request = client.get(format!("{ROOT}/validate-token"));
+                let Ok(response) = send(request, &auth, &mut next).await else {
                     continue;
                 };
                 match validation(response).await {
@@ -75,12 +77,19 @@ fn payload(listen: Listen) -> Value {
     }]})
 }
 
-async fn validation(response: Response) -> Option<bool> {
-    if response.status() == StatusCode::UNAUTHORIZED {
-        return Some(false);
+async fn validation(mut response: Response) -> Option<bool> {
+    let status = response.status();
+    if status != StatusCode::OK {
+        return (status == StatusCode::UNAUTHORIZED).then_some(false);
     }
-    let bytes = response.error_for_status().ok()?.bytes().await.ok()?;
-    serde_json::from_slice::<Value>(&bytes).ok()?["valid"].as_bool()
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > 4_096 {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice::<Value>(&body).ok()?["valid"].as_bool()
 }
 
 async fn send(
@@ -110,39 +119,33 @@ async fn send(
 #[cfg(test)]
 #[tokio::test]
 async fn mock_validation_and_rate_limit_response() {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-    };
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
     assert!(authorization("").is_none());
     assert!(authorization("abc\n").is_none());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        for (reply, stream) in [
+        let replies = [
             "200 OK\r\nContent-Length: 14\r\n\r\n{\"valid\":true}",
             "200 OK\r\nContent-Length: 15\r\n\r\n{\"valid\":false}",
+            "302 Found\r\nContent-Length: 14\r\n\r\n{\"valid\":true}",
             "429 Too Many Requests\r\nX-RateLimit-Reset-In: 30\r\nContent-Length: 0\r\n\r\n",
-        ]
-        .into_iter()
-        .zip(listener.incoming())
-        {
+        ];
+        for (reply, stream) in replies.into_iter().zip(listener.incoming()) {
             let mut stream = stream.unwrap();
             assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
             write!(stream, "HTTP/1.1 {reply}").unwrap();
         }
     });
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .unwrap();
+    let builder = Client::builder().no_proxy().timeout(Duration::from_secs(3));
+    let client = builder.build().unwrap();
     let mut next = Instant::now();
     let auth = authorization("test").unwrap();
-    for valid in [true, false] {
+    for valid in [Some(true), Some(false), None] {
         assert_eq!(
             validation(send(client.get(&address), &auth, &mut next).await.unwrap()).await,
-            Some(valid)
+            valid
         );
     }
     let response = send(client.post(&address), &auth, &mut next).await.unwrap();
