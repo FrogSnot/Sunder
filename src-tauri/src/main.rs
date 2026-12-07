@@ -108,7 +108,16 @@ fn install_stderr_filter() {
 fn main() {
     #[cfg(target_os = "linux")]
     {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        // Stability workaround for the WebKitGTK DMA-BUF crashes reported in
+        // issue #21 (it hit .rpm users as well as the AppImage, so it stays on
+        // for every Linux build by default). Some GPUs - notably AMD RDNA4 -
+        // render badly with the fallback renderer, so the user must always be
+        // able to opt back into hardware acceleration, e.g.
+        // `WEBKIT_DISABLE_DMABUF_RENDERER=0 sunder`. Never stomp a value the
+        // user set deliberately: only supply the default when it is unset.
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
         install_stderr_filter();
     }
 

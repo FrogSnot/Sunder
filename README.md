@@ -178,6 +178,8 @@ sudo dnf install alsa-plugins-pulseaudio
 
 PulseAudio or PipeWire-Pulse must also be running. Without `alsa-plugins` (or if PulseAudio is unreachable), Sunder falls back to raw ALSA, which uses the first enumerated card and may not be the sink you've marked as default in pavucontrol. Both the `.deb` and the `.rpm` ship this plugin package as a *Recommends*, so it is installed by default but can be skipped on a minimal system.
 
+Sunder disables the WebKitGTK DMA-BUF renderer by default as a stability workaround for a crash on some systems ([issue #21](https://github.com/FrogSnot/Sunder/issues/21)). On GPUs where that fallback renderer is slow - some AMD RDNA4 cards report single-digit frame rates while scrolling - opt back into hardware acceleration with `WEBKIT_DISABLE_DMABUF_RENDERER=0 sunder`.
+
 ## Tech Stack
 
 | Layer | Technology | Why |
