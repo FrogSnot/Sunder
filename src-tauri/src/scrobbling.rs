@@ -3,7 +3,10 @@ mod listenbrainz;
 use rodio::{ChannelCount, SampleRate};
 use serde::{Deserialize, Serialize};
 use std::sync::{
-    atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
+    atomic::{
+        AtomicU32, AtomicU64,
+        Ordering::{Acquire, Relaxed, Release},
+    },
     Arc,
 };
 use std::time::UNIX_EPOCH;
@@ -106,8 +109,8 @@ pub(crate) struct Session {
 
 impl Session {
     fn take_listen(&mut self) -> Option<Listen> {
+        let real = self.meter.real_ns.load(Acquire);
         let media = self.meter.media_ns.load(Relaxed);
-        let real = self.meter.real_ns.load(Relaxed);
         let started_at = self.meter.started_at.load(Relaxed);
         if started_at == 0 || media.min(real) < self.threshold_ns {
             return None;
@@ -134,47 +137,32 @@ impl Meter {
 
 pub(crate) struct SampleMeter {
     meter: Arc<Meter>,
-    pending: (f64, f64),
+    remainder: (f64, f64),
 }
 
 impl SampleMeter {
     pub(crate) fn new(meter: Arc<Meter>) -> Self {
         Self {
             meter,
-            pending: (0.0, 0.0),
+            remainder: (0.0, 0.0),
         }
     }
 
-    pub(crate) fn flush(&mut self) {
-        if self.pending.0.max(self.pending.1) < 0.5 {
-            return;
-        }
-        let media = self.pending.0.round().max(0.0);
-        let real = self.pending.1.round().max(0.0);
-        self.meter.media_ns.fetch_add(media as u64, Relaxed);
-        self.meter.real_ns.fetch_add(real as u64, Relaxed);
-        // Carry fractional nanoseconds into the next batch.
-        self.pending = (self.pending.0 - media, self.pending.1 - real);
-    }
     pub(crate) fn count(&mut self, rate: SampleRate, channels: ChannelCount) {
         let started_at = &self.meter.started_at;
         if started_at.load(Relaxed) == 0 {
             let time = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
             let _ = started_at.compare_exchange(0, time, Relaxed, Relaxed);
         }
-        let media = 1e9 / (f64::from(rate.get()) * f64::from(channels.get()));
+        let sample_ns = 1e9 / (f64::from(rate.get()) * f64::from(channels.get()));
         let speed = f32::from_bits(self.meter.speed.load(Relaxed));
-        self.pending.0 += media;
-        self.pending.1 += media / f64::from(speed);
-        if self.pending.0 >= 10_000_000.0 {
-            self.flush();
-        }
-    }
-}
-
-impl Drop for SampleMeter {
-    fn drop(&mut self) {
-        self.flush();
+        let media = self.remainder.0 + sample_ns;
+        let real = self.remainder.1 + sample_ns / f64::from(speed);
+        let (media_ns, real_ns) = (media.round(), real.round());
+        // Publish before returning the sample. Rodio can defer source destruction.
+        self.meter.media_ns.fetch_add(media_ns as u64, Relaxed);
+        self.meter.real_ns.fetch_add(real_ns as u64, Release);
+        self.remainder = (media - media_ns, real - real_ns);
     }
 }
 
@@ -209,6 +197,10 @@ mod tests {
         };
         let mut session = make_session();
         assert_eq!(config.threshold_ms(1_000_000), 240_000);
+        assert_eq!(session.threshold_ns, 15_000_000_000);
+        assert!(scrobbler
+            .session(29_999, "Title".into(), "Artist".into())
+            .is_none());
         let meter = session.meter.clone();
         meter.set_speed(2.0);
         let mut source =
@@ -222,7 +214,13 @@ mod tests {
         assert_eq!(meter.real_ns.load(Relaxed), 10_000_000_000);
         assert!(session.take_listen().is_none());
         meter.set_speed(1.0);
-        metered(ChannelCount::MIN, 48_000, 240_000, meter.clone()).for_each(drop);
+        let (player, mut recovered) = rodio::Player::new();
+        player.append(metered(ChannelCount::MIN, 48_000, 240_001, meter.clone()));
+        recovered.by_ref().take(239_999).for_each(drop);
+        assert!(session.take_listen().is_none());
+        assert!(recovered.next().is_some());
+        player.stop();
+        assert!(!player.empty());
         let accepted = session.take_listen().unwrap();
         assert_eq!(accepted.title, "Title");
         assert!(session.take_listen().is_none());

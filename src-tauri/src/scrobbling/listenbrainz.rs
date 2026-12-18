@@ -60,7 +60,7 @@ pub(super) fn start(token: &str) -> Option<mpsc::Sender<Listen>> {
 }
 
 fn authorization(token: &str) -> Option<HeaderValue> {
-    if token.is_empty() || !token.bytes().all(|c| c.is_ascii_alphanumeric()) {
+    if token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
         return None;
     }
     HeaderValue::from_str(&format!("Token {token}")).ok()
@@ -121,8 +121,9 @@ async fn send(
 async fn mock_validation_and_rate_limit_response() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    assert!(authorization("").is_none());
-    assert!(authorization("abc\n").is_none());
+    for malformed in ["", "two words", "abc\t", "abc\r\n", "a\0b"] {
+        assert!(authorization(malformed).is_none());
+    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
@@ -141,7 +142,7 @@ async fn mock_validation_and_rate_limit_response() {
     let builder = Client::builder().no_proxy().timeout(Duration::from_secs(3));
     let client = builder.build().unwrap();
     let mut next = Instant::now();
-    let auth = authorization("test").unwrap();
+    let auth = authorization("12345678-1234-4abc-8def-1234567890ab").unwrap();
     for valid in [Some(true), Some(false), None] {
         assert_eq!(
             validation(send(client.get(&address), &auth, &mut next).await.unwrap()).await,

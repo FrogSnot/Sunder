@@ -174,15 +174,10 @@ impl<S: Source<Item = f32>> Iterator for EqSource<S> {
             return None;
         }
 
-        let sample = self.inner.next();
+        let sample = self.inner.next()?;
         if let Some(meter) = &mut self.meter {
-            if sample.is_some() {
-                meter.count(self.inner.sample_rate(), self.inner.channels());
-            } else {
-                meter.flush();
-            }
+            meter.count(self.inner.sample_rate(), self.inner.channels());
         }
-        let sample = sample?;
         self.channel_idx = (self.channel_idx + 1) % self.channels;
 
         if ch == 0 {

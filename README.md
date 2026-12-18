@@ -102,7 +102,7 @@ Add `scrobbling` to your existing `config.json`. Both switches default to `false
 }}
 ```
 
-Get your token from [ListenBrainz settings](https://listenbrainz.org/settings/) and launch Sunder with `SUNDER_LISTENBRAINZ_TOKEN` set in its environment. On Bash, use `read -rs SUNDER_LISTENBRAINZ_TOKEN; export SUNDER_LISTENBRAINZ_TOKEN; sunder; unset SUNDER_LISTENBRAINZ_TOKEN`. Keep the token out of `config.json`. Fully quit and relaunch with the token after editing settings. Set either switch to `false` and relaunch to disable.
+Get your token from [ListenBrainz settings](https://listenbrainz.org/settings/) and launch Sunder with `SUNDER_LISTENBRAINZ_TOKEN` set in its environment. On Bash, use `read -rs SUNDER_LISTENBRAINZ_TOKEN; export SUNDER_LISTENBRAINZ_TOKEN; sunder; unset SUNDER_LISTENBRAINZ_TOKEN`. Keep the token out of `config.json`. The tray’s **Restart App** drops the token. Fully quit and launch again with the token to resume scrobbling or apply settings changes. Set either switch to `false` and relaunch to disable.
 
 The percent must be 1–100 and both seconds values must be 1–86,400. Invalid settings disable scrobbling. A track must meet the minimum duration. The threshold is the smaller of the percentage and seconds settings, with a floor of the smaller of half the track and four minutes. Both consumed media duration and estimated listening time must reach it.
 
