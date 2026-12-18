@@ -106,6 +106,9 @@ fn install_stderr_filter() {
 }
 
 fn main() {
+    // Remove the token before starting threads or spawning subprocesses.
+    let token = std::env::var("SUNDER_LISTENBRAINZ_TOKEN").ok();
+    std::env::remove_var("SUNDER_LISTENBRAINZ_TOKEN");
     #[cfg(target_os = "linux")]
     {
         // Stability workaround for the WebKitGTK DMA-BUF crashes reported in
@@ -121,5 +124,5 @@ fn main() {
         install_stderr_filter();
     }
 
-    sunder_lib::run()
+    sunder_lib::run(token)
 }

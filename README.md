@@ -73,7 +73,7 @@ The name says it all: to *sunder* means to split apart. We split the music from 
 - **Explore** with personalized recommendations built from your listening history
 - **Warm animated UI** with spring physics, staggered entrances, glow pulses, and micro-interactions
 - **~15MB binary** with release optimizations (LTO, strip, single codegen unit)
-- **Zero telemetry**. Nothing leaves your machine except YouTube search queries
+- **Zero telemetry**. ListenBrainz scrobbling is optional and off by default.
 
 ### Data & Storage
 Sunder keeps everything in the platform app-data directory for its identifier `com.sunder.app`:
@@ -90,6 +90,25 @@ Sunder keeps everything in the platform app-data directory for its identifier `c
 - **macOS**: `~/Library/Application Support/com.sunder.app/`
 
 Deleting a track from the Offline Library removes both its database entry and the `.mp3` file on disk.
+
+### Optional ListenBrainz scrobbling
+
+Add `scrobbling` to your existing `config.json`. Both switches default to `false`. The numeric values below are defaults.
+
+```json
+{"scrobbling": {
+  "enabled": true, "listenbrainz_enabled": true,
+  "threshold_percent": 50, "threshold_seconds": 240, "minimum_track_duration_seconds": 30
+}}
+```
+
+Get your token from [ListenBrainz settings](https://listenbrainz.org/settings/) and launch Sunder with `SUNDER_LISTENBRAINZ_TOKEN` set in its environment. On Bash, use `read -rs SUNDER_LISTENBRAINZ_TOKEN; export SUNDER_LISTENBRAINZ_TOKEN; sunder; unset SUNDER_LISTENBRAINZ_TOKEN`. Keep the token out of `config.json`. The tray’s **Restart App** drops the token. Fully quit and launch again with the token to resume scrobbling or apply settings changes. Set either switch to `false` and relaunch to disable.
+
+The percent must be 1–100 and both seconds values must be 1–86,400. Invalid settings disable scrobbling. A track must meet the minimum duration. The threshold is the smaller of the percentage and seconds settings, with a floor of the smaller of half the track and four minutes. Both consumed media duration and estimated listening time must reach it.
+
+Sunder counts decoded samples pulled by Rodio, excluding loading, pause silence and media skipped by seeking. Speed scales the listening-time estimate, and recovery retains the session total. Callback buffering and deferred speed changes can affect the estimate. Sample pulls cannot confirm physical output.
+
+Sunder sends the token to validate and authenticate requests, and submits the title, artist, playback start time and Sunder identification once per eligible play. Failed or unqueued submissions are dropped. Pending listens are lost on exit.
 
 ## Install
 

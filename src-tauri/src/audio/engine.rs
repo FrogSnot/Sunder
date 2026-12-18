@@ -14,6 +14,7 @@ use souvlaki::{
 use tauri::{Emitter, Manager};
 
 use crate::process::NoWindow;
+use crate::scrobbling::{SampleMeter, Scrobbler, Session};
 
 /// Wrapper to send a raw HWND pointer across threads.
 /// SAFETY: The HWND outlives the audio thread (it's the main window).
@@ -33,6 +34,8 @@ pub enum AudioCommand {
     Play {
         video_id: String,
         duration_ms: u64,
+        title: String,
+        artist: String,
     },
     Prepared {
         session_id: usize,
@@ -82,7 +85,7 @@ pub struct AudioHandle {
 }
 
 impl AudioHandle {
-    pub fn new(app: tauri::AppHandle) -> Self {
+    pub(crate) fn new(app: tauri::AppHandle, scrobbler: Option<Scrobbler>) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let state = Arc::new(RwLock::new(PlaybackState::Idle));
         let position_ms = Arc::new(AtomicU64::new(0));
@@ -124,6 +127,7 @@ impl AudioHandle {
                     app_handle,
                     current_session_clone,
                     hwnd,
+                    scrobbler,
                 );
             })
         {
@@ -773,6 +777,7 @@ fn audio_thread(
     app: tauri::AppHandle,
     current_session: Arc<AtomicUsize>,
     hwnd: Option<RawHwnd>,
+    scrobbler: Option<Scrobbler>,
 ) {
     // OutputStream is a terminal-state resource: only Playing, Loading, and
     // Paused may own it. Idle and NoDevice must keep the owner/handle pair
@@ -785,6 +790,12 @@ fn audio_thread(
     let mut underrun = None;
     let mut last_recovery_at: Option<Instant> = None;
     let mut sink: Option<Player> = None;
+    let mut listen = None;
+    let check_listen = |listen: &mut Option<Session>| {
+        if let (Some(scrobbler), Some(session)) = (&scrobbler, listen) {
+            scrobbler.submit_if_eligible(session);
+        }
+    };
 
     let mut controls = match MediaControls::new(PlatformConfig {
         dbus_name: "sunder",
@@ -915,6 +926,8 @@ fn audio_thread(
                 AudioCommand::Play {
                     video_id,
                     duration_ms: dur,
+                    title,
+                    artist,
                 } => {
                     // NoDevice recovery gate. If the thread is in NoDevice
                     // (audio device disappeared, or never present at startup),
@@ -1027,6 +1040,10 @@ fn audio_thread(
                         s.stop();
                     }
                     let session_id = current_session.fetch_add(1, Ordering::SeqCst) + 1;
+                    check_listen(&mut listen);
+                    listen = scrobbler
+                        .as_ref()
+                        .and_then(|s| s.session(dur, title, artist));
                     *state.write().unwrap() = PlaybackState::Loading;
                     duration_ms.store(dur, Ordering::Release);
                     position_ms.store(0, Ordering::Release);
@@ -1121,7 +1138,7 @@ fn audio_thread(
                 }
                 AudioCommand::Prepared {
                     session_id,
-                    source,
+                    mut source,
                     duration_ms: dur,
                     resume_ms,
                 } => {
@@ -1143,6 +1160,10 @@ fn audio_thread(
                             PositionEpoch::start(resume_ms, *speed.read().unwrap(), prepared_at);
                         if paused {
                             epoch.pause(prepared_at);
+                        }
+                        if let Some(session) = &listen {
+                            session.meter.set_speed(epoch.speed);
+                            source.meter = Some(SampleMeter::new(session.meter.clone()));
                         }
                         sink = Some(attach_prepared_source(mixer, *source, epoch.speed, paused));
                         *state.write().unwrap() = if paused {
@@ -1241,6 +1262,8 @@ fn audio_thread(
                         }
                         s.stop();
                     }
+                    check_listen(&mut listen);
+                    listen = None;
                     // AC1: drop the cpal OutputStream so the ALSA PCM FD is
                     // released while Sunder is idle. The paired stream_handle
                     // is cleared in lockstep so the next Play re-acquires both
@@ -1353,6 +1376,9 @@ fn audio_thread(
                     if let Some(ref sk) = sink {
                         epoch.set_speed(clamped, Instant::now());
                         sk.set_speed(clamped);
+                        if let Some(session) = &listen {
+                            session.meter.set_speed(clamped);
+                        }
                     } else {
                         // AC6: speed preference still persists above; sink
                         // is just absent so there is nothing to apply to. The
@@ -1530,6 +1556,10 @@ fn audio_thread(
             underrun = None;
         }
 
+        check_listen(&mut listen);
+        if active_id.is_none() || track_ended {
+            listen = None;
+        }
         if track_ended {
             if let Some(s) = sink.take() {
                 s.stop();
