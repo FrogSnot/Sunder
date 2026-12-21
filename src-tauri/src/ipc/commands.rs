@@ -151,7 +151,12 @@ pub async fn play_track(
         }
     };
 
-    audio.send(AudioCommand::Play { video_id: track_id.clone(), duration_ms });
+    audio.send(AudioCommand::Play {
+        video_id: track_id.clone(),
+        duration_ms,
+        title: title.clone(),
+        artist: artist.clone(),
+    });
     audio.send(AudioCommand::UpdateMetadata { 
         title: title.clone(), 
         artist: artist.clone(), 

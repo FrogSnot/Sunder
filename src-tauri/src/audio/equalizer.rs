@@ -96,6 +96,7 @@ fn peaking_eq(freq: f32, gain_db: f32, q: f32, sr: f32) -> BiquadCoeffs {
 }
 
 pub struct EqSource<S: Source<Item = f32>> {
+    pub(crate) meter: Option<crate::scrobbling::SampleMeter>,
     inner: S,
     settings: Arc<RwLock<EqSettings>>,
     states: Vec<Vec<BiquadState>>,
@@ -129,6 +130,7 @@ impl<S: Source<Item = f32>> EqSource<S> {
 
         Self {
             inner,
+            meter: None,
             settings,
             states,
             coeffs,
@@ -173,6 +175,9 @@ impl<S: Source<Item = f32>> Iterator for EqSource<S> {
         }
 
         let sample = self.inner.next()?;
+        if let Some(meter) = &mut self.meter {
+            meter.count(self.inner.sample_rate(), self.inner.channels());
+        }
         self.channel_idx = (self.channel_idx + 1) % self.channels;
 
         if ch == 0 {
