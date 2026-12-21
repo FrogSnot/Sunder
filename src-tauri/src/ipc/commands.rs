@@ -7,7 +7,8 @@ use crate::discord::{DiscordPresence, PresenceCommand};
 
 #[tauri::command]
 pub fn get_config(config: State<'_, ConfigManager>) -> AppConfig {
-    config.get()
+    // Masked: the token never crosses into the webview.
+    config.get_for_frontend()
 }
 
 #[tauri::command]
@@ -20,6 +21,9 @@ pub async fn set_config(
 
     tauri::async_runtime::spawn_blocking(move || {
         let enabled = patch.discord_rpc_enabled;
+        // Captured before the patch is consumed. A scrobbling change has to be
+        // pushed to the audio thread or it would only apply after a relaunch.
+        let scrobbling_changed = patch.scrobbling.is_some();
         app.state::<ConfigManager>()
             .update(patch, || {
                 if let Some(enabled) = enabled {
@@ -32,6 +36,15 @@ pub async fn set_config(
                             thumbnail: track.thumbnail,
                         });
                     }
+                }
+                if scrobbling_changed {
+                    let config = app.state::<ConfigManager>().get().scrobbling;
+                    let env_token = app
+                        .state::<crate::EnvListenBrainzToken>()
+                        .0
+                        .clone();
+                    app.state::<AudioHandle>()
+                        .send(AudioCommand::SetScrobbling { config, env_token });
                 }
             })
             .map(|warning| warning.map(|err| err.to_string()))

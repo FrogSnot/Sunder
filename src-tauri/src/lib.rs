@@ -23,6 +23,12 @@ fn run_mobile() {
     run(None);
 }
 
+/// The token supplied through the environment at startup. Kept in memory so a
+/// live settings change can keep outranking a token stored in config.json,
+/// even though the value was removed from the environment for child process
+/// safety.
+pub struct EnvListenBrainzToken(pub Option<String>);
+
 pub fn run(listenbrainz_token: Option<String>) {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
@@ -37,6 +43,7 @@ pub fn run(listenbrainz_token: Option<String>) {
             app.manage(SearchCache::new(&data_dir).expect("failed to init database"));
 
             let config_mgr = ConfigManager::new(&data_dir);
+            let scrobbling_env_token = listenbrainz_token.clone();
             app.manage(AudioHandle::new(
                 app.handle().clone(),
                 scrobbling::Scrobbler::new(config_mgr.get().scrobbling, listenbrainz_token),
@@ -48,6 +55,7 @@ pub fn run(listenbrainz_token: Option<String>) {
             drpc.set_enabled(config_mgr.get().discord_rpc_enabled);
             app.manage(config_mgr);
             app.manage(drpc);
+            app.manage(EnvListenBrainzToken(scrobbling_env_token));
 
             // System Tray Setup
             use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};

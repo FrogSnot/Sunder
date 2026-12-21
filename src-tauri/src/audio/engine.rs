@@ -70,6 +70,13 @@ pub enum AudioCommand {
     SetRepeat(String),
     SetSpeed(f32),
     RetryDevice,
+    /// Rebuild the scrobbler from the current settings. Sent after a config
+    /// save so enabling, disabling, or changing the token takes effect without
+    /// a relaunch.
+    SetScrobbling {
+        config: crate::scrobbling::ScrobbleConfig,
+        env_token: Option<String>,
+    },
 }
 
 pub struct AudioHandle {
@@ -777,7 +784,7 @@ fn audio_thread(
     app: tauri::AppHandle,
     current_session: Arc<AtomicUsize>,
     hwnd: Option<RawHwnd>,
-    scrobbler: Option<Scrobbler>,
+    mut scrobbler: Option<Scrobbler>,
 ) {
     // OutputStream is a terminal-state resource: only Playing, Loading, and
     // Paused may own it. Idle and NoDevice must keep the owner/handle pair
@@ -791,8 +798,8 @@ fn audio_thread(
     let mut last_recovery_at: Option<Instant> = None;
     let mut sink: Option<Player> = None;
     let mut listen = None;
-    let check_listen = |listen: &mut Option<Session>| {
-        if let (Some(scrobbler), Some(session)) = (&scrobbler, listen) {
+    let check_listen = |scrobbler: &Option<Scrobbler>, listen: &mut Option<Session>| {
+        if let (Some(scrobbler), Some(session)) = (scrobbler, listen) {
             scrobbler.submit_if_eligible(session);
         }
     };
@@ -1040,7 +1047,7 @@ fn audio_thread(
                         s.stop();
                     }
                     let session_id = current_session.fetch_add(1, Ordering::SeqCst) + 1;
-                    check_listen(&mut listen);
+                    check_listen(&scrobbler, &mut listen);
                     listen = scrobbler
                         .as_ref()
                         .and_then(|s| s.session(dur, title, artist));
@@ -1262,7 +1269,7 @@ fn audio_thread(
                         }
                         s.stop();
                     }
-                    check_listen(&mut listen);
+                    check_listen(&scrobbler, &mut listen);
                     listen = None;
                     // AC1: drop the cpal OutputStream so the ALSA PCM FD is
                     // released while Sunder is idle. The paired stream_handle
@@ -1411,6 +1418,17 @@ fn audio_thread(
                     };
                     let _ = attempt_device_recovery(&mut ctx);
                 }
+                AudioCommand::SetScrobbling { config, env_token } => {
+                    // Give the outgoing scrobbler a chance to submit a session
+                    // that already qualified, then swap in one built from the
+                    // new settings. The in-flight session only holds an Arc to
+                    // its meter, so the new scrobbler can still judge it.
+                    check_listen(&scrobbler, &mut listen);
+                    scrobbler = Scrobbler::new(config, env_token);
+                    if scrobbler.is_none() {
+                        listen = None;
+                    }
+                }
             }
         }
 
@@ -1556,7 +1574,7 @@ fn audio_thread(
             underrun = None;
         }
 
-        check_listen(&mut listen);
+        check_listen(&scrobbler, &mut listen);
         if active_id.is_none() || track_ended {
             listen = None;
         }

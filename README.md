@@ -73,7 +73,7 @@ The name says it all: to *sunder* means to split apart. We split the music from 
 - **Explore** with personalized recommendations built from your listening history
 - **Warm animated UI** with spring physics, staggered entrances, glow pulses, and micro-interactions
 - **~15MB binary** with release optimizations (LTO, strip, single codegen unit)
-- **Zero telemetry**. ListenBrainz scrobbling is optional and off by default.
+- **Zero telemetry**. Nothing leaves your machine except YouTube search queries, and the ListenBrainz scrobbling described below, which is optional and off by default.
 
 ### Data & Storage
 Sunder keeps everything in the platform app-data directory for its identifier `com.sunder.app`:

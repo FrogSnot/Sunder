@@ -56,6 +56,49 @@ pub struct ConfigPatch {
     pub saved_queue_index: Option<i64>,
     pub repeat_mode: Option<String>,
     pub playback_speed: Option<f64>,
+    /// Field-level scrobbling patch. Granular on purpose: the settings page
+    /// can change a threshold without sending the stored token back, so the
+    /// secret never round-trips through the webview.
+    pub scrobbling: Option<ScrobblePatch>,
+}
+
+/// Field-level patch for the scrobbling block. Every field is optional so a
+/// save only touches what actually changed.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScrobblePatch {
+    pub enabled: Option<bool>,
+    pub listenbrainz_enabled: Option<bool>,
+    pub threshold_percent: Option<u8>,
+    pub threshold_seconds: Option<u32>,
+    pub minimum_track_duration_seconds: Option<u32>,
+    /// `Some("")` clears the stored token; `None` leaves it untouched.
+    pub listenbrainz_token: Option<String>,
+}
+
+impl ScrobblePatch {
+    pub(crate) fn apply(self, current: ScrobbleConfig) -> ScrobbleConfig {
+        ScrobbleConfig {
+            enabled: self.enabled.unwrap_or(current.enabled),
+            listenbrainz_enabled: self.listenbrainz_enabled.unwrap_or(current.listenbrainz_enabled),
+            threshold_percent: self.threshold_percent.unwrap_or(current.threshold_percent),
+            threshold_seconds: self.threshold_seconds.unwrap_or(current.threshold_seconds),
+            minimum_track_duration_seconds: self
+                .minimum_track_duration_seconds
+                .unwrap_or(current.minimum_track_duration_seconds),
+            listenbrainz_token: match self.listenbrainz_token {
+                // An empty or blank input means "remove it".
+                Some(token) if token.trim().is_empty() => None,
+                // The mask is what the read path hands to the webview in place
+                // of a stored token, so seeing it back means "leave it alone".
+                Some(token) if token.trim() == crate::scrobbling::TOKEN_MASK => {
+                    current.listenbrainz_token
+                }
+                Some(token) => Some(token.trim().to_string()),
+                None => current.listenbrainz_token,
+            },
+        }
+    }
 }
 
 impl ConfigPatch {
@@ -74,7 +117,10 @@ impl ConfigPatch {
             saved_queue_index: self.saved_queue_index.unwrap_or(config.saved_queue_index),
             repeat_mode: self.repeat_mode.unwrap_or(config.repeat_mode),
             playback_speed: self.playback_speed.unwrap_or(config.playback_speed),
-            scrobbling: config.scrobbling,
+            scrobbling: match self.scrobbling {
+                Some(patch) => patch.apply(config.scrobbling),
+                None => config.scrobbling,
+            },
         }
     }
 }
@@ -133,6 +179,23 @@ impl ConfigManager {
 
     pub fn get(&self) -> AppConfig {
         self.config.read().unwrap().clone()
+    }
+
+    /// Config with the scrobbling token replaced by a mask. Everything that
+    /// crosses into the webview uses this, so a stored token cannot be read
+    /// back out of the UI or out of a devtools session.
+    pub fn get_for_frontend(&self) -> AppConfig {
+        let mut config = self.get();
+        if config
+            .scrobbling
+            .listenbrainz_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty())
+        {
+            config.scrobbling.listenbrainz_token =
+                Some(crate::scrobbling::TOKEN_MASK.to_string());
+        }
+        config
     }
 
     /// An error means replacement failed. A warning means it succeeded but
