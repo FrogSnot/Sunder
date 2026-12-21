@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { config } from "../state/config.svelte";
+  import { config, type ScrobblingConfig } from "../state/config.svelte";
   import { player } from "../state/player.svelte";
   import { cookies, COOKIE_SOURCES, isCookieSource, type CookieSourceValue } from "../state/cookies.svelte";
   import { toastState } from "../state/toast.svelte";
@@ -78,23 +78,25 @@
     try { await setEqEnabled(player.eqEnabled); } catch (e) { console.error("set eq:", e); }
   }
 
-  function patchScrobbling(partial: Record<string, unknown>) {
-    config.update({
-      scrobbling: { ...config.current.scrobbling, ...partial },
-    });
+  function patchScrobbling(scrobbling: Partial<ScrobblingConfig>) {
+    config.update({ scrobbling });
   }
 
   function saveToken() {
-    patchScrobbling({ listenbrainz_token: scrobbleToken });
-    toastState.add("Scrobbling settings saved", "info");
-    flash("token");
+    const input = scrobbleToken;
+    config.update({ scrobbling: { listenbrainz_token: input } }, () => {
+      if (scrobbleToken === input) {
+        scrobbleToken = config.current.scrobbling.listenbrainz_token ?? "";
+        revealToken = false;
+      }
+      toastState.add(input.trim() ? "Scrobbling settings saved" : "Token cleared", "info");
+      flash("token");
+    });
   }
 
   function clearToken() {
     scrobbleToken = "";
-    patchScrobbling({ listenbrainz_token: "" });
-    toastState.add("Token cleared", "info");
-    flash("token");
+    saveToken();
   }
 
   async function applyCookieSource() {
@@ -274,8 +276,8 @@
       <div class="row-label">
         <span class="label">ListenBrainz token</span>
         <span class="hint">
-          From your ListenBrainz settings page. Stored in config.json, or leave the
-          environment variable set to keep it out of the file entirely.
+          Saved in plain text in config.json. SUNDER_LISTENBRAINZ_TOKEN overrides
+          the saved token even if you clear it here.
         </span>
       </div>
       <div class="token-row">

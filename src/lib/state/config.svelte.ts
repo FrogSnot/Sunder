@@ -52,6 +52,10 @@ export interface ScrobblingConfig {
   listenbrainz_token: string | null;
 }
 
+type SettingsPatch = Partial<Omit<AppConfig, "scrobbling">> & {
+  scrobbling?: Partial<ScrobblingConfig>;
+};
+
 const defaults: AppConfig = {
   volume: 0.8,
   eq_enabled: false,
@@ -193,7 +197,7 @@ class ConfigState {
     }
   }
 
-  private enqueueSave(settings: () => Partial<AppConfig>) {
+  private enqueueSave(settings: () => SettingsPatch, onSaved?: () => void) {
     // Compare against the last successful save after earlier requests settle.
     this.pendingSave = this.pendingSave.then(async () => {
       const patch = Object.fromEntries(
@@ -205,7 +209,17 @@ class ConfigState {
 
       const track = patch.discord_rpc_enabled && player.isPlaying ? player.currentTrack : null;
       const warning = await invoke<string | null>("set_config", { patch, track: $state.snapshot(track) });
-      Object.assign(this.current, patch);
+      // Merge only the fields that were saved. Never cache a submitted secret.
+      const { scrobbling, ...other } = patch;
+      Object.assign(this.current, other);
+      if (scrobbling) {
+        const { listenbrainz_token, ...fields } = scrobbling as Partial<ScrobblingConfig>;
+        Object.assign(this.current.scrobbling, fields);
+        if (listenbrainz_token != null && listenbrainz_token.trim() !== "********") {
+          this.current.scrobbling.listenbrainz_token = listenbrainz_token.trim() ? "********" : null;
+        }
+      }
+      onSaved?.();
       if (warning) {
         console.warn("Settings directory sync failed:", warning);
         toastState.add("Settings applied, but may be lost after a system crash", "error");
@@ -220,7 +234,7 @@ class ConfigState {
     this.enqueueSave(() => ({ [key]: !this.current[key] }));
   }
 
-  update(partial: Partial<AppConfig>) {
+  update(partial: SettingsPatch, onSaved?: () => void) {
     const next = { ...partial };
     if (next.saved_queue !== undefined) {
       // Preservation ends as soon as the queue differs from the restored
@@ -232,7 +246,7 @@ class ConfigState {
         delete next.saved_queue_index;
       }
     }
-    this.enqueueSave(() => next);
+    this.enqueueSave(() => next, onSaved);
   }
 
   /**

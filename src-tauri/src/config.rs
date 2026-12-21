@@ -371,7 +371,9 @@ mod tests {
     #[test]
     fn patches_preserve_unrelated_settings() {
         let dir = TestDir::new();
-        let settings = r#"{"scrobbling":{"enabled":true,"listenbrainz_enabled":true}}"#;
+        let settings = r#"{"scrobbling":{
+            "enabled":true,"listenbrainz_enabled":true,"listenbrainz_token":"synthetic"
+        }}"#;
         fs::write(dir.0.join("config.json"), settings).unwrap();
         let manager = ConfigManager::new(&dir.0);
         for json in [
@@ -387,6 +389,9 @@ mod tests {
         let config = ConfigManager::new(&dir.0).get();
         assert_eq!(config.volume, 0.7);
         assert!(config.scrobbling.enabled && config.scrobbling.listenbrainz_enabled);
+        assert!(config.scrobbling.listenbrainz_token.as_deref() == Some("synthetic"));
+        let masked = manager.get_for_frontend().scrobbling;
+        assert!(masked.listenbrainz_token.as_deref() == Some(crate::scrobbling::TOKEN_MASK));
         assert!(config.eq_enabled);
         assert!(!config.notifications_enabled);
         assert!(config.discord_rpc_enabled);

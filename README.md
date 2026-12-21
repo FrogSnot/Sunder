@@ -93,16 +93,11 @@ Deleting a track from the Offline Library removes both its database entry and th
 
 ### Optional ListenBrainz scrobbling
 
-Add `scrobbling` to your existing `config.json`. Both switches default to `false`. The numeric values below are defaults.
+In **Settings → Scrobbling**, enable both switches (off by default). Saving a [ListenBrainz token](https://listenbrainz.org/settings/) writes it in **plain text** to `config.json`. The mask only hides the saved value in the interface. Clear removes the stored token.
 
-```json
-{"scrobbling": {
-  "enabled": true, "listenbrainz_enabled": true,
-  "threshold_percent": 50, "threshold_seconds": 240, "minimum_track_duration_seconds": 30
-}}
-```
+To keep the token off disk, leave the field empty and launch Sunder with `SUNDER_LISTENBRAINZ_TOKEN`. This overrides any stored token without deleting it. The tray’s **Restart App** drops the environment override, so a stored token can become active again.
 
-Get your token from [ListenBrainz settings](https://listenbrainz.org/settings/) and launch Sunder with `SUNDER_LISTENBRAINZ_TOKEN` set in its environment. On Bash, use `read -rs SUNDER_LISTENBRAINZ_TOKEN; export SUNDER_LISTENBRAINZ_TOKEN; sunder; unset SUNDER_LISTENBRAINZ_TOKEN`. Keep the token out of `config.json`. The tray’s **Restart App** drops the token. Fully quit and launch again with the token to resume scrobbling or apply settings changes. Set either switch to `false` and relaunch to disable.
+Settings apply during playback. Turning off either switch or changing the effective token discards queued listens and skips the rest of the current play for scrobbling. Requests already sent cannot be recalled. Threshold changes for the same account update the current eligible session. Defaults are 50%, 240 seconds and a minimum track duration of 30 seconds.
 
 The percent must be 1–100 and both seconds values must be 1–86,400. Invalid settings disable scrobbling. A track must meet the minimum duration. The threshold is the smaller of the percentage and seconds settings, with a floor of the smaller of half the track and four minutes. Both consumed media duration and estimated listening time must reach it.
 
