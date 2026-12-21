@@ -8,6 +8,7 @@
   import PlaylistView from "./lib/components/PlaylistView.svelte";
   import QueueView from "./lib/components/QueueView.svelte";
   import DownloadsView from "./lib/components/DownloadsView.svelte";
+  import SettingsView from "./lib/components/SettingsView.svelte";
   import Player from "./lib/components/Player.svelte";
   import Toast from "./lib/components/Toast.svelte";
   import LyricsView from "./lib/components/LyricsView.svelte";
@@ -38,6 +39,47 @@
 
   /** Guards the close handler so destroy() cannot re-enter it. */
   let closing = false;
+
+  /**
+   * The now-playing bar, measured rather than assumed. Queried from the DOM
+   * because Player.svelte owns its own markup; observing the element it renders
+   * keeps that ownership intact.
+   */
+  function playerElement(): HTMLElement | null {
+    return document.querySelector<HTMLElement>(".player");
+  }
+
+  /**
+   * Publish the bar's occupied height as --player-height on :root.
+   *
+   * The bar is a fixed-position footer translated off-screen when there is no
+   * track, so its own box height is non-zero even while hidden. Only its real
+   * height WHEN VISIBLE may be reserved by the layout, which is why this zeroes
+   * out when there is no current track instead of writing the raw height.
+   *
+   * Feedback-loop note: the observer watches ONLY the player element, and the
+   * property is consumed as padding on OTHER elements (Sidebar, .content,
+   * notify-stack). Nothing here changes the observed element's own size.
+   */
+  function publishPlayerHeight() {
+    const el = playerElement();
+    const height = !el || !player.currentTrack ? 0 : el.getBoundingClientRect().height;
+    document.documentElement.style.setProperty("--player-height", `${height}px`);
+  }
+
+  $effect(() => {
+    // Re-run on track changes so a hidden -> shown transition re-measures at
+    // once, and so the observer re-attaches if the footer is ever recreated.
+    void player.currentTrack;
+    const el = playerElement();
+    if (!el) return;
+    const observer = new ResizeObserver(() => publishPlayerHeight());
+    // border-box: the default content-box observation would miss growth that
+    // comes from padding alone, which is how the bar grows around a banner.
+    observer.observe(el, { box: "border-box" });
+    publishPlayerHeight();
+    return () => observer.disconnect();
+  });
 
   // TODO: read from persistent config once PR #10 (settings) is merged
   const seekStep = 5;
@@ -186,6 +228,8 @@
           <QueueView />
         {:else if nav.activeTab === "downloads"}
           <DownloadsView />
+        {:else if nav.activeTab === "settings"}
+          <SettingsView />
         {:else}
           <PlaylistView />
         {/if}
@@ -206,7 +250,7 @@
   .notify-stack {
     position: fixed;
     right: 18px;
-    bottom: calc(var(--player-height, 92px) + 16px);
+    bottom: calc(var(--player-height) + 16px);
     width: 320px;
     max-width: calc(100vw - 36px);
     display: flex;
@@ -242,7 +286,11 @@
   .content {
     flex: 1;
     overflow-y: auto;
-    padding: 24px 24px 120px;
+    /* Bottom padding is the measured bar height plus a constant gutter, so the
+       last row clears the bar when it is showing and the content runs to the
+       window bottom when it is hidden. Was a fixed 120px, which reserved dead
+       space whenever no track was playing. */
+    padding: 24px 24px calc(var(--player-height) + 24px);
     /* Virtualized lists swap real rows for spacers of equal height. Scroll
        anchoring would treat that swap as a content change and silently rewrite
        scrollTop, which the user sees as the list fighting the wheel. */

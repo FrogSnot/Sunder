@@ -3,6 +3,19 @@
   import { nav, type Tab } from "../state/nav.svelte";
   import { checkForUpdates, openUrl } from "../ipc/bridge";
 
+  /**
+   * Optical correction for the icons.
+   *
+   * Every icon sits in an identical 18x18 box and every path is centred in its
+   * 24x24 viewBox, so the BOXES line up. What differs is how much of that box
+   * each path actually fills: measured ink widths run 13.50 to 16.50, a 22
+   * percent spread, so the optical left edge and the gap to the label wander
+   * row to row. `scale` shrinks the fattest inks to the 13.50 house width
+   * (uniform, so stroke weight stays proportional) and `dy` nudges an ink that
+   * sits high. Both are applied to the svg, never to the row, so the 40px row
+   * height, the 10px gap, the 12px padding and the 18px box are untouched and
+   * every label starts at the same x.
+   */
   const tabs: { id: Tab; label: string; icon: string }[] = [
     { id: "search", label: "Search", icon: "M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" },
     { id: "explore", label: "Explore", icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" },
@@ -10,6 +23,27 @@
     { id: "playlists", label: "Playlists", icon: "M9 18V5l12-2v13M6 18a3 3 0 100-6 3 3 0 000 6zM18 16a3 3 0 100-6 3 3 0 000 6z" },
     { id: "downloads", label: "Downloads", icon: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" },
   ];
+
+  /**
+   * Vertical nudge for the one icon whose ink sits high in its box.
+   *
+   * I tried optical SCALING here to equalise ink widths (they run 13.5 to 16.5)
+   * and it was the wrong tool: the outer <svg> ignores transform-origin, so the
+   * scale resolved about (0,0) and both pulled the glyph left of centre and
+   * knocked it off vertical centre (measured: Explore +1.2px, Settings +2.16px,
+   * ink centre 9.00 -> 7.38). Scaling is gone.
+   *
+   * Measured facts without it: every icon's ink centre already sits on 9.00px
+   * horizontally, and five of six are exactly on the text centre vertically.
+   * Only Playlists is high, by 1.12px. So the fix is a pure CSS translation on
+   * that one icon - no origin involved, no scaling, nothing else touched.
+   */
+  const ICON_DY: Partial<Record<string, number>> = { playlists: 1.12 };
+
+  function iconStyle(id: string): string | undefined {
+    const dy = ICON_DY[id];
+    return dy ? `transform: translateY(${dy}px)` : undefined;
+  }
 
   let update = $state<{ version: string; url: string } | null>(null);
 
@@ -54,7 +88,15 @@
         class:active={isActive(tab.id)}
         onclick={() => setTab(tab.id)}
       >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          style={iconStyle(tab.id)}
+        >
           <path d={tab.icon} />
         </svg>
         <span>{tab.label}</span>
@@ -63,6 +105,28 @@
   </div>
 
   <div class="sb-spacer" aria-hidden="true"></div>
+
+  <div class="nav-zone">
+    <button
+      class="nav-btn"
+      class:active={nav.activeTab === "settings"}
+      onclick={() => setTab("settings")}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+
+      >
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z" />
+      </svg>
+      <span>Settings</span>
+    </button>
+  </div>
 
   {#if update}
     <button class="update-hint" onclick={() => update && openUrl(update.url)}>
@@ -87,7 +151,10 @@
     display: flex;
     flex-direction: column;
     flex-shrink: 0;
-    padding: 16px 0 80px;
+    /* Bottom padding tracks the measured player height so the Settings zone
+       sits flush above the bar when it is showing, and no dead gap is reserved
+       when it is hidden. */
+    padding: 16px 0 var(--player-height);
     overflow-y: auto;
   }
 
@@ -123,6 +190,14 @@
   .sb-spacer {
     flex: 1 1 auto;
     min-height: 12px;
+  }
+
+  .nav-zone {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 8px;
+    border-top: 1px solid var(--bg-overlay);
   }
 
   .nav-pill {

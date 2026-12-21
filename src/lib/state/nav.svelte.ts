@@ -1,4 +1,4 @@
-export type Tab = "search" | "explore" | "playlists" | "playlist-detail" | "queue" | "downloads";
+export type Tab = "search" | "explore" | "playlists" | "playlist-detail" | "queue" | "downloads" | "settings";
 
 class NavState {
   activeTab = $state<Tab>("search");

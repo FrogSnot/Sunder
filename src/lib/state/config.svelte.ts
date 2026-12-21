@@ -35,6 +35,21 @@ export interface AppConfig {
   saved_queue_index: number;
   repeat_mode: "off" | "queue" | "track";
   playback_speed: number;
+  scrobbling: ScrobblingConfig;
+}
+
+/**
+ * Scrobbling settings. `listenbrainz_token` is only ever the mask the backend
+ * hands back in place of a stored token, never the real value. Saving the mask
+ * leaves the stored token untouched, and saving an empty string clears it.
+ */
+export interface ScrobblingConfig {
+  enabled: boolean;
+  listenbrainz_enabled: boolean;
+  threshold_percent: number;
+  threshold_seconds: number;
+  minimum_track_duration_seconds: number;
+  listenbrainz_token: string | null;
 }
 
 const defaults: AppConfig = {
@@ -47,6 +62,14 @@ const defaults: AppConfig = {
   saved_queue_index: -1,
   repeat_mode: "off",
   playback_speed: 1.0,
+  scrobbling: {
+    enabled: false,
+    listenbrainz_enabled: false,
+    threshold_percent: 50,
+    threshold_seconds: 240,
+    minimum_track_duration_seconds: 30,
+    listenbrainz_token: null,
+  },
 };
 
 class ConfigState {
