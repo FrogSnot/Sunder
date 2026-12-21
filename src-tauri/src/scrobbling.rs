@@ -10,7 +10,6 @@ use std::sync::{
     Arc,
 };
 use std::time::UNIX_EPOCH;
-use tokio::sync::mpsc::Sender;
 
 /// Stand-in handed to the frontend in place of a stored token. It is ASCII so
 /// it can never be confused with a real one, and the patch path refuses it, so
@@ -66,6 +65,30 @@ impl Default for ScrobbleConfig {
 }
 
 impl ScrobbleConfig {
+    fn effective_token(&self, env_token: Option<String>) -> Option<String> {
+        if !self.enabled
+            || !self.listenbrainz_enabled
+            || !(1..=100).contains(&self.threshold_percent)
+            || !(1..=86_400).contains(&self.threshold_seconds)
+            || !(1..=86_400).contains(&self.minimum_track_duration_seconds)
+        {
+            return None;
+        }
+        resolve_token(env_token, self.listenbrainz_token.as_deref())
+    }
+
+    fn eligible_threshold_ns(&self, duration: u64) -> Option<u64> {
+        if duration == u64::MAX || duration < u64::from(self.minimum_track_duration_seconds) * 1000
+        {
+            return None;
+        }
+        Some(
+            self.threshold_ms(duration)
+                .max(listenbrainz::minimum_ms(duration))
+                * 1_000_000,
+        )
+    }
+
     fn threshold_ms(&self, duration: u64) -> u64 {
         let percentage = duration.saturating_mul(self.threshold_percent.into());
         percentage
@@ -76,7 +99,7 @@ impl ScrobbleConfig {
 
 pub(crate) struct Scrobbler {
     config: ScrobbleConfig,
-    sender: Sender<Listen>,
+    worker: listenbrainz::Worker,
 }
 
 /// Pick the token to use. An explicit environment variable outranks the value
@@ -92,28 +115,48 @@ pub(crate) fn resolve_token(env_token: Option<String>, stored: Option<&str>) -> 
 }
 
 impl Scrobbler {
-    pub(crate) fn new(config: ScrobbleConfig, env_token: Option<String>) -> Option<Self> {
-        if !config.enabled
-            || !config.listenbrainz_enabled
-            || !(1..=100).contains(&config.threshold_percent)
-            || !(1..=86_400).contains(&config.threshold_seconds)
-            || !(1..=86_400).contains(&config.minimum_track_duration_seconds)
-        {
-            return None;
+    pub(crate) fn new(mut config: ScrobbleConfig, env_token: Option<String>) -> Option<Self> {
+        config.listenbrainz_token = config.effective_token(env_token);
+        Self::start(config)
+    }
+
+    fn start(config: ScrobbleConfig) -> Option<Self> {
+        let worker = listenbrainz::start(config.listenbrainz_token.as_deref()?)?;
+        Some(Self { config, worker })
+    }
+
+    pub(crate) fn reconfigure(
+        active: &mut Option<Self>,
+        session: &mut Option<Session>,
+        mut config: ScrobbleConfig,
+        env_token: Option<String>,
+    ) {
+        config.listenbrainz_token = config.effective_token(env_token);
+        if let Some(current) = active {
+            if current.config.listenbrainz_token == config.listenbrainz_token {
+                // Keep the validated worker, its rate limit and the single-use listen.
+                if let Some(play) = session {
+                    if let Some(threshold) = config.eligible_threshold_ns(play.duration) {
+                        play.threshold_ns = threshold;
+                    } else {
+                        *session = None;
+                    }
+                }
+                current.config = config;
+                return;
+            }
         }
-        let token = resolve_token(env_token, config.listenbrainz_token.as_deref())?;
-        Some(Self {
-            config,
-            sender: listenbrainz::start(&token)?,
-        })
+
+        // Never finalize or transfer a play across an opt-out or account change.
+        *session = None;
+        *active = None;
+        *active = Self::start(config);
     }
 
     pub(crate) fn session(&self, duration: u64, title: String, artist: String) -> Option<Session> {
-        if duration == u64::MAX
-            || duration < u64::from(self.config.minimum_track_duration_seconds) * 1000
-            || [&title, &artist]
-                .iter()
-                .any(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("unknown"))
+        if [&title, &artist]
+            .iter()
+            .any(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("unknown"))
         {
             return None;
         }
@@ -124,17 +167,14 @@ impl Scrobbler {
                 title,
                 artist,
             }),
-            threshold_ns: self
-                .config
-                .threshold_ms(duration)
-                .max(listenbrainz::minimum_ms(duration))
-                * 1_000_000,
+            duration,
+            threshold_ns: self.config.eligible_threshold_ns(duration)?,
         })
     }
 
     pub(crate) fn submit_if_eligible(&self, session: &mut Session) {
         if let Some(listen) = session.take_listen() {
-            let _ = self.sender.try_send(listen);
+            let _ = self.worker.sender.try_send(listen);
         }
     }
 }
@@ -148,6 +188,7 @@ struct Listen {
 pub(crate) struct Session {
     pub(crate) meter: Arc<Meter>,
     listen: Option<Listen>,
+    duration: u64,
     threshold_ns: u64,
 }
 
@@ -226,8 +267,8 @@ impl SampleMeter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ScrobblePatch;
     use crate::audio::equalizer::EqSource;
+    use crate::config::ScrobblePatch;
     use rodio::{buffer::SamplesBuffer, Source};
     use std::time::Duration;
 
@@ -304,13 +345,72 @@ mod tests {
         assert!(printed.contains("<redacted>"), "{printed}");
     }
 
+    #[tokio::test]
+    async fn account_changes_and_opt_out_retire_the_queue_and_play() {
+        let mut config = ScrobbleConfig {
+            enabled: true,
+            listenbrainz_enabled: true,
+            listenbrainz_token: Some("first".into()),
+            ..Default::default()
+        };
+        let mut active = Scrobbler::new(config.clone(), None);
+        for i in 0..16 {
+            let old = active.as_ref().unwrap();
+            let sender = old.worker.sender.clone();
+            let mut play = old.session(60_000, "Track".into(), "Artist".into());
+            let meter = play.as_ref().unwrap().meter.clone();
+            let mut source = metered(ChannelCount::MIN, 1, 60, meter);
+            assert_eq!(source.by_ref().take(29).count(), 29);
+            config.listenbrainz_token = Some(format!("replacement-{i}"));
+            config.enabled = i != 15;
+            Scrobbler::reconfigure(&mut active, &mut play, config.clone(), None);
+            assert!(play.is_none());
+            assert_eq!(source.count(), 31);
+            // Even an extra sender cannot keep the cancelled worker alive.
+            tokio::time::timeout(Duration::from_secs(3), sender.closed())
+                .await
+                .unwrap();
+        }
+        assert!(active.is_none());
+    }
+
+    #[test]
+    fn same_account_rechecks_eligibility_without_replaying() {
+        let mut config = ScrobbleConfig {
+            enabled: true,
+            listenbrainz_enabled: true,
+            ..Default::default()
+        };
+        let env = Some("override".to_string());
+        let mut active = Scrobbler::new(config.clone(), env.clone());
+        let old = active.as_ref().unwrap();
+        let sender = old.worker.sender.clone();
+        let mut play = old.session(60_000, "Track".into(), "Artist".into());
+        let meter = play.as_ref().unwrap().meter.clone();
+        let mut source = metered(ChannelCount::MIN, 1, 60, meter);
+        source.by_ref().take(30).for_each(drop);
+        config.listenbrainz_token = Some("ignored".into());
+        config.threshold_percent = 75;
+        Scrobbler::reconfigure(&mut active, &mut play, config.clone(), env.clone());
+        assert!(sender.same_channel(&active.as_ref().unwrap().worker.sender));
+        assert!(play.as_mut().unwrap().take_listen().is_none());
+        source.take(15).for_each(drop);
+        assert!(play.as_mut().unwrap().take_listen().is_some());
+        config.threshold_percent = 50;
+        Scrobbler::reconfigure(&mut active, &mut play, config.clone(), env.clone());
+        assert!(play.as_mut().unwrap().take_listen().is_none());
+        config.minimum_track_duration_seconds = 61;
+        Scrobbler::reconfigure(&mut active, &mut play, config, env);
+        assert!(play.is_none());
+    }
+
     #[test]
     fn accounting_survives_recovery_but_not_a_new_session() {
         let config = ScrobbleConfig::default();
         assert!(Scrobbler::new(config.clone(), Some("test".into())).is_none());
         let scrobbler = Scrobbler {
             config: config.clone(),
-            sender: tokio::sync::mpsc::channel(1).0,
+            worker: listenbrainz::start("synthetic").unwrap(),
         };
         let make_session = || {
             scrobbler

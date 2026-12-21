@@ -70,7 +70,7 @@ pub enum AudioCommand {
     SetRepeat(String),
     SetSpeed(f32),
     RetryDevice,
-    /// Rebuild the scrobbler from the current settings. Sent after a config
+    /// Update the scrobbler from the current settings. Sent after a config
     /// save so enabling, disabling, or changing the token takes effect without
     /// a relaunch.
     SetScrobbling {
@@ -1419,15 +1419,7 @@ fn audio_thread(
                     let _ = attempt_device_recovery(&mut ctx);
                 }
                 AudioCommand::SetScrobbling { config, env_token } => {
-                    // Give the outgoing scrobbler a chance to submit a session
-                    // that already qualified, then swap in one built from the
-                    // new settings. The in-flight session only holds an Arc to
-                    // its meter, so the new scrobbler can still judge it.
-                    check_listen(&scrobbler, &mut listen);
-                    scrobbler = Scrobbler::new(config, env_token);
-                    if scrobbler.is_none() {
-                        listen = None;
-                    }
+                    Scrobbler::reconfigure(&mut scrobbler, &mut listen, config, env_token);
                 }
             }
         }

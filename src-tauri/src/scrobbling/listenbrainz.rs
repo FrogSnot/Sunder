@@ -10,11 +10,23 @@ pub(super) fn minimum_ms(duration: u64) -> u64 {
     duration.div_ceil(2).min(240_000)
 }
 
-pub(super) fn start(token: &str) -> Option<mpsc::Sender<Listen>> {
+pub(super) struct Worker {
+    pub(super) sender: mpsc::Sender<Listen>,
+    task: tauri::async_runtime::JoinHandle<()>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Closing the sender alone lets recv drain the queue, even after backoff.
+        self.task.abort();
+    }
+}
+
+pub(super) fn start(token: &str) -> Option<Worker> {
     let mut auth = authorization(token)?;
     auth.set_sensitive(true);
     let (sender, mut receiver) = mpsc::channel::<Listen>(16);
-    tauri::async_runtime::spawn(async move {
+    let task = tauri::async_runtime::spawn(async move {
         let Ok(client) = Client::builder()
             .user_agent(concat!(
                 "Sunder/",
@@ -35,6 +47,10 @@ pub(super) fn start(token: &str) -> Option<mpsc::Sender<Listen>> {
                 continue;
             }
             if !validated {
+                tokio::time::sleep_until(next).await;
+                if receiver.is_closed() {
+                    return;
+                }
                 let request = client.get(format!("{ROOT}/validate-token"));
                 let Ok(response) = send(request, &auth, &mut next).await else {
                     continue;
@@ -44,6 +60,10 @@ pub(super) fn start(token: &str) -> Option<mpsc::Sender<Listen>> {
                     Some(false) => return,
                     None => continue,
                 }
+            }
+            tokio::time::sleep_until(next).await;
+            if receiver.is_closed() {
+                return;
             }
             let request = client
                 .post(format!("{ROOT}/submit-listens"))
@@ -56,7 +76,7 @@ pub(super) fn start(token: &str) -> Option<mpsc::Sender<Listen>> {
             }
         }
     });
-    Some(sender)
+    Some(Worker { sender, task })
 }
 
 fn authorization(token: &str) -> Option<HeaderValue> {
@@ -97,7 +117,6 @@ async fn send(
     auth: &HeaderValue,
     next: &mut Instant,
 ) -> reqwest::Result<Response> {
-    tokio::time::sleep_until(*next).await;
     *next = Instant::now() + Duration::from_secs(1);
     let response = request.header("Authorization", auth.clone()).send().await?;
     let headers = response.headers();
