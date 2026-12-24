@@ -32,6 +32,7 @@
   let downloadCount = $state(0);
 
   let scrobbleToken = $state("");
+  let tokenSaveGeneration = 0;
   /** Eye toggle state. Purely visual - the value never changes. */
   let revealToken = $state(false);
 
@@ -56,6 +57,7 @@
     // token. Saving it unchanged leaves the stored token alone.
     scrobbleToken = config.current.scrobbling.listenbrainz_token ?? "";
     return () => {
+      tokenSaveGeneration++;
       if (flashTimer) clearTimeout(flashTimer);
     };
   });
@@ -84,7 +86,9 @@
 
   function saveToken() {
     const input = scrobbleToken;
+    const generation = ++tokenSaveGeneration;
     config.update({ scrobbling: { listenbrainz_token: input } }, () => {
+      if (generation !== tokenSaveGeneration) return;
       if (scrobbleToken === input) {
         scrobbleToken = config.current.scrobbling.listenbrainz_token ?? "";
         revealToken = false;
